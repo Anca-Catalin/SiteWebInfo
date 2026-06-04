@@ -167,3 +167,73 @@ def seed_data(db: Session):
             ))
 
     db.commit()
+
+# ── AUTH ─────────────────────────────────────────────────
+
+import hashlib
+import hmac
+import secrets
+
+
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 120_000)
+    return f"{salt}${digest.hex()}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt, _ = stored_hash.split('$', 1)
+    except ValueError:
+        return False
+    return hmac.compare_digest(_hash_password(password, salt), stored_hash)
+
+
+def create_user(db: Session, data: schemas.UserCreate):
+    code = ''.join(random.choices(string.digits, k=6))
+    user = models.User(
+        name=data.name.strip(),
+        email=str(data.email).lower(),
+        password_hash=_hash_password(data.password),
+        confirmation_code=code,
+        is_confirmed=False,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def get_user_by_email(db: Session, email: str):
+    return db.query(models.User).filter(models.User.email == email.lower()).first()
+
+
+def confirm_user(db: Session, email: str, code: str):
+    user = get_user_by_email(db, email)
+    if not user or user.confirmation_code != code:
+        return None
+    user.is_confirmed = True
+    user.confirmation_code = None
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def authenticate_user(db: Session, email: str, password: str):
+    user = get_user_by_email(db, email)
+    if not user or not _verify_password(password, user.password_hash):
+        return None
+    return user
+
+
+def create_auth_token(db: Session, user: models.User):
+    token = secrets.token_urlsafe(32)
+    auth_token = models.AuthToken(token=token, user_id=user.id)
+    db.add(auth_token)
+    db.commit()
+    return token
+
+
+def get_user_by_token(db: Session, token: str):
+    auth_token = db.query(models.AuthToken).filter(models.AuthToken.token == token).first()
+    return auth_token.user if auth_token else None

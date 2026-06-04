@@ -3,6 +3,35 @@ from typing import Optional
 from datetime import date, datetime
 
 
+# ── AUTH ─────────────────────────────────────────────────
+
+class UserCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=100)
+
+class UserConfirm(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=6, max_length=6)
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=100)
+
+class UserOut(BaseModel):
+    id: int
+    name: str
+    email: EmailStr
+    is_confirmed: bool
+
+    class Config:
+        from_attributes = True
+
+class AuthOut(BaseModel):
+    token: str
+    user: UserOut
+
+
 # ── AIRPORT ──────────────────────────────────────────────
 
 class AirportOut(BaseModel):

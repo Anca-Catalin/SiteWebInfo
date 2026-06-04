@@ -1,8 +1,11 @@
-from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi import FastAPI, HTTPException, Depends, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import date
+import os
+import smtplib
+from email.message import EmailMessage
 import models, schemas, crud
 from database import SessionLocal, engine
 
@@ -27,6 +30,88 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# ── AUTH ─────────────────────────────────────────────────
+
+def get_current_user(authorization: str | None = Header(None), db: Session = Depends(get_db)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Trebuie să fii autentificat")
+    token = authorization.removeprefix("Bearer ").strip()
+    user = crud.get_user_by_token(db, token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sesiune invalidă sau expirată")
+    return user
+
+
+def send_confirmation_email(to_email: str, code: str):
+    smtp_email = os.getenv("SMTP_EMAIL")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+
+    if not smtp_email or not smtp_password:
+        raise HTTPException(
+            status_code=500,
+            detail="SMTP_EMAIL si SMTP_PASSWORD nu sunt setate in PowerShell",
+        )
+
+    msg = EmailMessage()
+    msg["Subject"] = "Cod confirmare SkyRoute"
+    msg["From"] = smtp_email
+    msg["To"] = to_email
+    msg.set_content(
+        f"Salut!\n\nCodul tau de confirmare SkyRoute este: {code}\n\nIntrodu acest cod in pagina de confirmare cont."
+    )
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+            smtp.login(smtp_email, smtp_password)
+            smtp.send_message(msg)
+    except smtplib.SMTPAuthenticationError as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"SMTP ERROR: {e}",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Emailul nu a putut fi trimis: {exc}",
+        )
+
+@app.post("/auth/register", tags=["Auth"])
+def register(data: schemas.UserCreate, db: Session = Depends(get_db)):
+    existing = crud.get_user_by_email(db, str(data.email))
+    if existing:
+        raise HTTPException(status_code=400, detail="Există deja un cont cu acest email")
+    user = crud.create_user(db, data)
+    send_confirmation_email(user.email, user.confirmation_code)
+    return {
+        "message": "Cont creat. Codul de confirmare a fost trimis pe email.",
+        "email": user.email,
+    }
+
+
+@app.post("/auth/confirm", response_model=schemas.UserOut, tags=["Auth"])
+def confirm_account(data: schemas.UserConfirm, db: Session = Depends(get_db)):
+    user = crud.confirm_user(db, str(data.email), data.code)
+    if not user:
+        raise HTTPException(status_code=400, detail="Cod de confirmare invalid")
+    return user
+
+
+@app.post("/auth/login", response_model=schemas.AuthOut, tags=["Auth"])
+def login(data: schemas.UserLogin, db: Session = Depends(get_db)):
+    user = crud.authenticate_user(db, str(data.email), data.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Email sau parolă incorectă")
+    if not user.is_confirmed:
+        raise HTTPException(status_code=403, detail="Contul trebuie confirmat înainte de autentificare")
+    token = crud.create_auth_token(db, user)
+    return {"token": token, "user": user}
+
+
+@app.get("/auth/me", response_model=schemas.UserOut, tags=["Auth"])
+def me(user: models.User = Depends(get_current_user)):
+    return user
 
 
 # ── FLIGHTS ──────────────────────────────────────────────
